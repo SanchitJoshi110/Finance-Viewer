@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="Account Statement Viewer">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="MultiProViewer">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>MultiProViewer</title>
+  <link rel="manifest" href="manifest.json">
+
+  <style>
+    #pwa-install-banner {
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      z-index: 9999;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      background: #14141F;
+      color: #fff;
+      border-radius: 14px;
+      padding: 12px 14px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    #pwa-install-banner p {
+      margin: 0;
+      flex: 1;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    #pwa-install-banner button {
+      border: none;
+      border-radius: 10px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #pwa-install-action {
+      background: #E0342D;
+      color: #fff;
+      white-space: nowrap;
+    }
+    #pwa-install-dismiss {
+      background: transparent;
+      color: rgba(255, 255, 255, 0.6);
+      padding: 8px;
+      font-size: 16px;
+      line-height: 1;
+    }
+  </style>
+</head>
+<body>
+  <!--
+    One-time cleanup: this app no longer registers a service worker (see
+    --pwa-strategy=none on the build command) because iOS's standalone
+    home-screen PWA mode has a known WebKit bug where a service-worker-
+    controlled page's fetches can hang forever instead of failing —
+    that's what caused the "buffering forever" symptom. But a service
+    worker registered by an OLDER deploy of this app keeps running on a
+    device until something explicitly unregisters it — simply not
+    registering a new one here does NOT remove an old one already
+    installed. So unregister and clear any leftover one on every load.
+  -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then((registrations) => {
+        registrations.forEach((registration) => registration.unregister());
+      });
+    }
+    if (window.caches) {
+      caches.keys().then((keys) => keys.forEach((key) => caches.delete(key)));
+    }
+  </script>
+
+  <!--
+    Deployment-freshness check: on iOS, "reopening" a home-screen PWA
+    often doesn't do a real fresh load at all — instead of terminating
+    the page when the app is backgrounded, iOS frequently just freezes
+    the existing WebView and later resumes that same frozen page. No
+    network request happens on that resume, so no amount of
+    Cache-Control (see .htaccess) can help: the browser never asks the
+    server anything. This is the best explanation for the observed
+    pattern — no fixed number of "cold starts" fixes it, but leaving
+    the device idle for a while does (that's iOS eventually evicting
+    the frozen process under memory/time pressure and doing a real
+    load next time, not a cache expiring).
+
+    'pageshow' is the one event WebKit fires both for a real load and
+    for resuming a frozen/suspended page (event.persisted is true in
+    the latter case) — it fires on the already-registered listener
+    even though no script re-execution happens, because the frozen
+    page (listeners included) is what's being unfrozen. So this is the
+    one hook that can actually see a resume, not just a fresh load.
+
+    version.json is confirmed reliable (small, explicit fetch(), not a
+    <script src> load) — it's used here as the freshness signal: each
+    time the page is shown (fresh load OR resume), refetch it with
+    cache: 'no-store' and compare to the last value seen THIS session.
+    A mismatch means a new deploy happened while this page was frozen,
+    so force a real reload via a URL a cache can't already have an
+    entry for (a fresh timestamp query param) to actually fetch it.
+
+    Bootstrapping note: this only helps starting from the deploy after
+    this ships — the page currently cached on a device won't have this
+    script until it next does a genuine fresh load.
+  -->
+  <script>
+    (function () {
+      var LAST_SEEN_VERSION_KEY = '__lastSeenDeployVersionJson__';
+
+      function checkForNewDeployment() {
+        fetch('version.json', { cache: 'no-store' })
+          .then(function (response) { return response.text(); })
+          .then(function (body) {
+            var lastSeen = sessionStorage.getItem(LAST_SEEN_VERSION_KEY);
+            if (lastSeen === null) {
+              sessionStorage.setItem(LAST_SEEN_VERSION_KEY, body);
+              return;
+            }
+            if (lastSeen !== body) {
+              var url = new URL(window.location.href);
+              url.searchParams.set('_cb', Date.now().toString());
+              window.location.replace(url.toString());
+            }
+          })
+          .catch(function () {});
+      }
+
+      window.addEventListener('pageshow', checkForNewDeployment);
+      checkForNewDeployment();
+    })();
+  </script>
+
+  <!--
+    You can customize the "flutter_bootstrap.js" script.
+    This is useful to provide a custom configuration to the Flutter loader
+    or to give the user feedback during the initialization process.
+
+    For more details:
+    * https://docs.flutter.dev/platform-integration/web/initialization
+  -->
+  <script src="flutter_bootstrap.js" async></script>
+
+  <!--
+    "Add to Home Screen" prompt.
+
+    Android/Chrome exposes a real `beforeinstallprompt` event — capturing
+    it and calling .prompt() later gives a genuine one-tap install, so
+    that's what the banner's button does there.
+
+    iOS Safari has no equivalent API at all (Apple has never shipped one,
+    on any browser engine on iOS — this is a platform restriction, not
+    something any web app's code can work around), so the best available
+    substitute is a banner instructing the two-tap manual path: Share
+    button, then "Add to Home Screen".
+
+    Shown once per browser (a localStorage flag, not per visit), and only
+    when not already running installed (standalone) and not on a desktop
+    browser, where "add to home screen" doesn't apply.
+  -->
+  <div id="pwa-install-banner">
+    <p id="pwa-install-text"></p>
+    <button id="pwa-install-action" style="display:none;">Install</button>
+    <button id="pwa-install-dismiss" aria-label="Dismiss">&times;</button>
+  </div>
+  <script>
+    (function () {
+      var DISMISS_KEY = 'pwaInstallBannerDismissed';
+      var banner = document.getElementById('pwa-install-banner');
+      var textEl = document.getElementById('pwa-install-text');
+      var actionBtn = document.getElementById('pwa-install-action');
+      var dismissBtn = document.getElementById('pwa-install-dismiss');
+
+      function alreadyDismissed() {
+        try { return localStorage.getItem(DISMISS_KEY) === '1'; } catch (e) { return false; }
+      }
+      function dismiss() {
+        try { localStorage.setItem(DISMISS_KEY, '1'); } catch (e) {}
+        banner.style.display = 'none';
+      }
+      dismissBtn.addEventListener('click', dismiss);
+
+      var isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      if (isStandalone || alreadyDismissed()) return;
+
+      var ua = window.navigator.userAgent || '';
+      var isIOS = /iphone|ipad|ipod/i.test(ua);
+      var isSafari = isIOS && /safari/i.test(ua) && !/crios|fxios|edgios/i.test(ua);
+      var isAndroid = /android/i.test(ua);
+
+      if (isSafari) {
+        textEl.textContent = 'Install this app: tap the Share icon, then "Add to Home Screen".';
+        banner.style.display = 'flex';
+      } else if (isAndroid) {
+        // Wait for the browser's own install-eligibility event before
+        // showing anything — if it never fires (already installed, or
+        // criteria not met), the banner just never appears on Android.
+        window.addEventListener('beforeinstallprompt', function (event) {
+          event.preventDefault();
+          textEl.textContent = 'Install this app on your device for quicker access.';
+          actionBtn.style.display = 'inline-block';
+          banner.style.display = 'flex';
+          actionBtn.addEventListener('click', function () {
+            event.prompt();
+            event.userChoice.finally(dismiss);
+          });
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

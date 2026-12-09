@@ -1,0 +1,128 @@
+OFFLINE CACHE DATA FLOW — Financial Years & Accounts
+=====================================================
+Plain-language walkthrough of how data moves from SQL Server to the app,
+and how the local offline cache stays up to date. Covers only the two
+cached tables (fYear -> cached_financial_years, AccountMaster ->
+cached_accounts). Statement/transaction data is NOT cached — see step 7.
+
+THE FLOW, STEP BY STEP
+-----------------------
+
+1. Customer opens the app (Splash Screen)
+   - Branding animation plays for ~1.6 seconds.
+   - In the background, a best-effort direct SQL Server connection
+     warm-up runs (this is the old direct-socket path, kept only as a
+     revert option — it is not what actually loads the data shown to the
+     customer).
+   - Navigates to the Landing Screen (Financial Year selection).
+
+2. Landing Screen asks for the list of Financial Years
+   - Calls CachedFinancialYearRepository.fetchFinancialYears().
+   - This repository first checks the local SQLite cache (the
+     cached_financial_years table) before touching the network at all.
+
+3. Two possible outcomes, depending on whether the cache has data yet:
+
+   3a. FIRST TIME EVER opening the app (cache is empty)
+       - No cached rows exist yet.
+       - The repository calls the remote source: HttpFinancialYearRepository
+         -> PHP API (financial_years.php) -> SQL Server's fYear table.
+       - The app WAITS for this response — this is the only time the
+         customer waits on the network for Financial Years.
+       - Once the data arrives: it is shown on screen AND saved into the
+         local cached_financial_years table in the same step (an atomic
+         "replace everything" write — old cache contents, if any, are
+         cleared first).
+
+   3b. EVERY OPEN AFTER THAT (cache already has data)
+       - Cached rows are found immediately — shown on screen instantly,
+         no waiting, no spinner.
+       - At the same time, a background refresh silently starts: fetch
+         the current data from the PHP API again and overwrite the
+         cache. The customer never waits for this — it's
+         "fire-and-forget".
+       - If that background refresh fails (no internet, server down),
+         it is silently ignored. The cached data already on screen stays
+         valid until the next successful refresh.
+       - This pattern is called STALE-WHILE-REVALIDATE: show what you
+         already have immediately, quietly refresh it for next time.
+
+4. Customer picks a Financial Year and taps Continue
+   -> navigates to the Account Selection Screen.
+
+5. Account Selection Screen asks for the list of Accounts
+   - Exactly the same pattern as steps 2–3, using
+     CachedAccountRepository and the cached_accounts table (mirrors
+     AccountMaster, roughly 1800 rows — the slow one over mobile data).
+   - First-ever open: waits for the PHP API/SQL Server fetch, shows it,
+     saves it to cache.
+   - Every open after that: shows the cached list instantly, refreshes
+     in the background.
+
+6. Customer searches, or looks at "Recently Viewed"
+   - The search box filters the already-loaded list in memory — no
+     extra network or database calls happen while typing.
+   - "Recently Viewed" is a separate, small local store (not part of
+     this cache) that just remembers the last 2 accounts tapped.
+
+7. Customer taps an account -> Statement Screen
+   - This screen is NOT cached. Every time it is opened, it goes
+     straight to the PHP API/SQL Server for that account's transactions.
+   - Why: transaction data changes constantly and is specific to a
+     date range, so caching it would risk showing stale numbers to the
+     customer. It was also not the slow part of the app — only the
+     Financial Year list and the full Account list were identified as
+     slow to (re)load over mobile networks.
+
+8. What happens with no internet / PHP server unreachable
+   - If the cache already has data (from any earlier successful run):
+     the app works completely offline for Financial Year selection and
+     the Account list. Verified directly: PHP server was killed
+     entirely, and the app still loaded both screens correctly from the
+     local cache.
+   - If the cache is empty (a genuine first run, with no internet
+     available): the app cannot show Financial Years or Accounts and
+     shows an error after a 10-second timeout. There is nothing to fall
+     back to yet — this is expected behaviour, not a bug.
+   - The Statement Screen always needs a live connection, since it is
+     never cached.
+
+9. HOW UPDATES MADE ON THE SERVER REACH THE APP
+   - Every app launch after the very first one triggers a full
+     background refresh: it re-fetches the ENTIRE current Financial Year
+     list and the ENTIRE current Account list, and overwrites the local
+     cache completely each time.
+   - This means: any addition, edit, or deletion made directly in SQL
+     Server (new account, renamed account, new financial year, etc.)
+     will appear in the app the NEXT time it is opened — once that
+     launch's background refresh finishes. It does NOT appear instantly,
+     and it does NOT appear while the app is just sitting open without
+     being relaunched.
+   - There is currently no way to detect and fetch just the one row that
+     changed — the whole table is re-downloaded and re-saved every time.
+     This is called a FULL REFRESH, as opposed to an INCREMENTAL SYNC.
+   - This was a deliberate, agreed simplification for now: true
+     incremental sync would require a "last modified" timestamp column
+     on AccountMaster/fYear, which does not currently exist on either
+     table. Adding true incremental sync has been explicitly deferred to
+     a later phase.
+
+10. Where the offline data physically lives
+    - One SQLite file, multiproviewer_cache.sqlite, stored in the app's
+      private documents folder on the device.
+    - Uninstalling the app deletes this file. The next install behaves
+      exactly like a brand-new first run (step 3a).
+
+APPENDIX: HOW THE APP FINDS THE PHP SERVER
+-------------------------------------------
+The PHP dev server always runs on the developer's machine. Whether the
+app can reach it via "localhost" depends on whether the app itself is
+running on that same machine:
+  - Windows/macOS/Linux desktop, or web in a browser on the dev machine
+    -> same machine -> "localhost" works.
+  - Android/iOS -> always a separate device (or emulator), never the
+    same machine -> needs the dev machine's LAN IP instead, with both
+    devices on the same Wi-Fi and the PHP server bound to all interfaces
+    (`php -S 0.0.0.0:8081`).
+See lib/config/api_config.dart for the exact logic and the LAN IP value,
+which must be updated whenever the dev machine's IP changes.

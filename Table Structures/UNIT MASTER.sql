@@ -1,0 +1,31 @@
+USE [WSM]
+GO
+
+/****** Object:  Table [dbo].[UnitMaster]    Script Date: 09/01/2026 5:53:08 PM ******/
+SET ANSI_NULLS ON
+GO
+
+SET QUOTED_IDENTIFIER ON
+GO
+
+SET ANSI_PADDING ON
+GO
+
+CREATE TABLE [dbo].[UnitMaster](
+	[UnitID] [int] NOT NULL,
+	[Unit] [varchar](50) NULL,
+	[Decimal] [int] NULL,
+	[Gid] [int] NULL,
+	[Description] [varchar](60) NULL,
+ CONSTRAINT [PK_UnitMaster] PRIMARY KEY CLUSTERED 
+(
+	[UnitID] ASC
+)WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, IGNORE_DUP_KEY = OFF, ALLOW_ROW_LOCKS = ON, ALLOW_PAGE_LOCKS = ON) ON [PRIMARY]
+) ON [PRIMARY]
+
+GO
+
+SET ANSI_PADDING OFF
+GO
+
+

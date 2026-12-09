@@ -1,0 +1,2400 @@
+--------------------------------------------------------
+
+File Name: main.dart
+
+Location: lib/main.dart
+
+Purpose
+App entry point. Configures the MaterialApp theme; home is now
+AppLauncher (not SplashScreen directly), which awaits
+DeviceActivationStore.load() then routes based on this installation's
+registration/activation state: never registered ->
+WelcomeRegistrationScreen; registered but not yet activated ->
+PendingActivationScreen (deactivated: true if sqlServerHost is already
+set and this isn't a device-mismatch case — i.e. this device was active
+before and has since been revoked, vs. a brand-new registration still
+awaiting its first review; deviceMismatch: store.deviceMismatch — a
+persisted flag so a cold launch shows the right red-variant copy, not
+just the live SplashScreen check that first discovered it); already
+activated (cached from a previous launch) -> SplashScreen, which now
+re-verifies activation with the server on every launch (see
+splash_screen.dart) instead of trusting the cache forever.
+
+Dependencies
+screens/splash_screen.dart, screens/welcome_registration_screen.dart,
+screens/pending_activation_screen.dart, services/device_activation_store.dart
+
+Created For
+Statement mobile UI; splash/landing/dashboard entry flow
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: splash_screen.dart
+
+Location: lib/screens/splash_screen.dart
+
+Purpose
+First screen shown on app launch: branding ("MultiPro Software") over an
+animated loading-bar display (AnimationController-driven
+LinearProgressIndicator, ~1.6s). Kicks off a best-effort SQL Server
+connection warm-up in the background (does not block or wait on it,
+warms up against the fixed 'Company' database). Also the only place that
+re-verifies activation status on an already-activated device (the
+"remote deactivation" gap — previously isActive, once cached true, was
+never checked again): calls ActivationRepository.checkStatus alongside
+the progress bar (6s timeout), and only navigates once both finish —
+result is a 3-way _ActivationCheckResult (active/deactivated/
+deviceMismatch), not a bool, since a re-check can now fail for two
+distinct reasons. Active+IP -> refreshes DeviceActivationStore.setActivated
+and proceeds to FirmSelectionScreen as before. Confirmed inactive -> calls
+DeviceActivationStore.setDeactivated and navigates to
+PendingActivationScreen(deactivated: true) (red "Access Deactivated"
+variant). status.deviceMismatch (this row now belongs to a different
+device — see register.php's per-device rows) -> calls
+setDeactivated(deviceMismatch: true) and navigates to
+PendingActivationScreen(deviceMismatch: true) instead — same red visual,
+different copy ("Device Not Authorized"). Any error/timeout -> fails
+open, proceeds to FirmSelectionScreen using whatever was already cached
+(an unreachable server shouldn't lock out an otherwise-legitimate
+customer). Background
+uses AppColors.backgroundGradient, shared with
+FirmSelectionScreen/LandingScreen for a consistent pre-login look.
+
+Dependencies
+services/activation_repository.dart, services/device_activation_store.dart,
+services/http_activation_repository.dart, services/sql_server_client.dart,
+theme/app_colors.dart, screens/firm_selection_screen.dart,
+screens/pending_activation_screen.dart
+
+Created For
+Splash/landing/dashboard entry flow
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: landing_screen.dart
+
+Location: lib/screens/landing_screen.dart
+
+Purpose
+Financial year selection screen, reached after FirmSelectionScreen with
+the selected firm's companyCode and companyName (both required
+constructor fields — companyCode is the database name for every fetch on
+this screen and beyond, companyName is display-only, shown under the
+title). Redesigned to match the provided mockup: soft gradient
+background (AppColors.backgroundGradient), title + small green dot +
+companyName row (wrapped up to 2 lines with ellipsis — long firm names no
+longer overflow) with a small brand logo top-right, "AVAILABLE PERIODS"
+section label. No confirmation step: tapping any FinancialYearCard
+navigates straight to AccountSelectionScreen with that year (no separate
+info box or "Proceed" button — both removed per feedback that the extra
+tap added no value). Fetches available years live (injectable
+FinancialYearRepository) via FutureBuilder — no more hardcoded
+current/previous options. The current/default year is still visually
+pre-selected (ticked) before any tap. Each card's label is tiered by
+position in the sorted list — index 0 "CURRENT PERIOD", index 1
+"PREVIOUS PERIOD", everything older "AUDITED PERIOD" (_labelFor) — purely
+a display label; selection/data logic is unchanged. Tapping navigates to
+MainMenuScreen (not AccountSelectionScreen directly anymore — see
+main_menu_screen.dart), passing companyCode/companyName/companyPanNo/
+companyGstNo and the selected FinancialYearOption (real dtFrom/dtTo +
+label) through. The gradient
+background Container is explicitly sized to fill the full screen
+(width/height: double.infinity) — without this, a short list (e.g. only
+one financial year) left the bottom of the screen unpainted (black),
+since Scaffold gives body loose constraints and a bare Container
+otherwise just shrink-wraps its content.
+Default: CachedFinancialYearRepository wrapping HttpFinancialYearRepository
+(PHP API) as the remote — stale-while-revalidate local SQLite cache, so
+repeat launches show years instantly while a background refresh runs. To
+revert to an uncached fetch: pass HttpFinancialYearRepository() directly.
+To revert the remote side to the direct socket connection:
+SqlServerFinancialYearRepository
+(lib/services/sql_server_financial_year_repository.dart, unchanged).
+When the repository is the cached implementation, the list is driven by
+CachedFinancialYearRepository.watchFinancialYears() (a reactive drift
+Stream via StreamBuilder) instead of only the initial fetch, so the UI
+updates itself automatically the instant a refresh finishes writing to
+the cache — no polling, no manual action needed. The current-period year
+is always sorted to the top of the list (_sortedForDisplay) in addition
+to being selected by default. Wrapped in RefreshIndicator (pull-to-refresh)
+which calls CachedFinancialYearRepository.refreshNow() — unlike the silent
+background refresh, its errors surface via showConnectionErrorDialog
+("No Internet Connection" + View Details). The same dialog shows on a
+cold-start (empty cache) fetch failure.
+
+Dependencies
+widgets/financial_year_card.dart, widgets/connection_error_dialog.dart,
+theme/app_colors.dart, models/financial_year_option.dart,
+services/financial_year_repository.dart,
+services/http_financial_year_repository.dart,
+services/cached_financial_year_repository.dart, database/app_database.dart,
+screens/main_menu_screen.dart
+
+Created For
+Splash/landing/dashboard entry flow; per-financial-year table selection
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: main_menu_screen.dart
+
+Location: lib/screens/main_menu_screen.dart
+
+Purpose
+Hub screen shown after picking a financial year (LandingScreen), before
+Account Selection — built from a provided mockup. Back-arrow app bar
+titled "Main Menu" + brand "M" avatar top-right (reused from
+Splash/Welcome, not the mockup's generic profile photo — this app has no
+user profile pictures); "Explore" / "Navigate to your destination"
+header; a 2-column GridView of _MenuTile cards (icon-in-a-rounded-square,
+title, subtitle, trailing chevron — light AppColors.dateBlue-tinted
+background, matching the app's existing palette rather than the
+mockup's literal colors, per the user's "maintain the design/color theme
+... just arrange the data" instruction from a related dialog redesign
+applied here too). Three tiles: "Account Statement" (real feature — the
+only one, this app is a viewer only) navigates to AccountSelectionScreen
+with all the firm/year params threaded through unchanged;
+"Invoices"/"Stock" (not real features, don't exist anywhere in this
+codebase) navigate to ComingSoonScreen instead of pretending to work —
+confirmed with the user rather than guessed (hide entirely vs. tappable
+placeholder; tappable placeholder was chosen).
+
+Dependencies
+models/financial_year_option.dart, theme/app_colors.dart,
+screens/account_selection_screen.dart, screens/coming_soon_screen.dart
+
+Created For
+Branded module hub between financial year selection and account
+selection; room for real Invoices/Stock features later without
+rearchitecting navigation
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: coming_soon_screen.dart
+
+Location: lib/screens/coming_soon_screen.dart
+
+Purpose
+Generic placeholder screen (title param) for a MainMenuScreen tile with
+no real feature behind it yet (Invoices, Stock) — app bar with the given
+title, centered hourglass icon, "Coming Soon" + "<title> isn't available
+yet — check back soon." No functionality; exists so tapping an
+unbuilt tile feels intentional rather than dead.
+
+Dependencies
+theme/app_colors.dart
+
+Created For
+MainMenuScreen's Invoices/Stock tiles
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: account_selection_screen.dart
+
+Location: lib/screens/account_selection_screen.dart
+
+Purpose
+Account selection screen shown after picking a financial year: takes the
+companyCode (required, forwarded from LandingScreen) so its repositories
+know which firm's database to query. Back button (plain AppBar), the
+selected FY label, a live search field that
+filters by name/ID, a "Recently Viewed" row (0-2 cards, from
+RecentAccountsStore, hidden when empty), and an "All Accounts" list
+fetched alphabetically from AccountMaster (injectable AccountRepository)
+via FutureBuilder — only the list portion shows its own loading/error
+state, so the header/search stay visible immediately. Uses a
+CustomScrollView + SliverList for the potentially large account list.
+Tapping any account marks it viewed in RecentAccountsStore, then opens
+StatementScreen with companyCode, the real accountId, and the selected
+FinancialYearOption; the recently-viewed row refreshes when the user
+returns. Default: CachedAccountRepository wrapping HttpAccountRepository
+(PHP API) as the remote — stale-while-revalidate local SQLite cache of the
+~1800-row AccountMaster table, so repeat launches (and fully offline
+launches once cached) show accounts instantly instead of waiting on a slow
+mobile-network fetch. To revert to an uncached fetch: pass
+HttpAccountRepository() directly. To revert the remote side to the direct
+socket connection: SqlServerAccountRepository
+(lib/services/sql_server_account_repository.dart, unchanged). When the
+repository is the cached implementation, the list is driven by
+CachedAccountRepository.watchAccounts() (a reactive drift Stream via
+StreamBuilder) instead of only the initial fetch, so the UI updates
+itself automatically the instant a refresh finishes writing to the
+cache. Wrapped in RefreshIndicator (pull-to-refresh) which calls
+CachedAccountRepository.refreshNow() — unlike the silent background
+refresh, its errors surface via showConnectionErrorDialog ("No Internet
+Connection" + View Details). The same dialog shows on a cold-start
+(empty cache) fetch failure. The search field is pinned to the top via a
+SliverPersistentHeader (StickyHeaderDelegate) between the header content
+and the account list slivers, so it stays reachable without scrolling
+back up through the ~1800-row list.
+
+Dependencies
+models/account_summary.dart, models/financial_year_option.dart,
+services/account_repository.dart, services/recent_accounts_store.dart,
+services/http_account_repository.dart, services/cached_account_repository.dart,
+database/app_database.dart, theme/app_colors.dart,
+utils/responsive.dart, widgets/account_list_tile.dart,
+widgets/connection_error_dialog.dart, widgets/recent_account_card.dart,
+widgets/sticky_header_delegate.dart, screens/statement_screen.dart
+
+Created For
+Account selection flow, wired to real AccountMaster data
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: account_list_tile.dart
+
+Location: lib/widgets/account_list_tile.dart
+
+Purpose
+Row for the "All Accounts" list: lettered avatar, account name, ID (+
+optional Alt Code), optional GST line, and a trailing chevron. Name Text
+has no maxLines/overflow constraint — a long name wraps onto a second
+line within the tile instead of being clipped with an ellipsis.
+
+Dependencies
+None
+
+Created For
+Account selection flow
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: recent_account_card.dart
+
+Location: lib/widgets/recent_account_card.dart
+
+Purpose
+Tinted card for the "Recently Viewed" row: icon, account name, ID.
+
+Dependencies
+theme/app_colors.dart
+
+Created For
+Account selection flow
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: financial_year_card.dart
+
+Location: lib/widgets/financial_year_card.dart
+
+Purpose
+Selectable card showing a financial year period (label + year range) with
+a checkmark/radio indicator when selected. Selected = dark navy card
+(AppColors.headerBackground) with white text and a filled
+AppColors.debit checkmark circle; unselected = white card with a soft
+drop shadow (no border) and an outline-only circle. Matches the Select
+Financial Year mockup.
+
+Dependencies
+theme/app_colors.dart
+
+Created For
+Landing/dashboard entry screen
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: sql_server_credentials.dart
+
+Location: lib/config/sql_server_credentials.dart
+
+Purpose
+SQL Server connection details (port, user, password) for this project
+only. Not persisted anywhere outside the project. No fixed `host` or
+`database` field — the database varies per request (see
+SqlServerClient.select's databaseName parameter), and the host is now
+this specific installation's own SQL Server IP, assigned at activation
+time and read from DeviceActivationStore (see sql_server_client.dart) —
+each activated customer is pointed at their own on-prem server, not a
+value every install shares.
+
+Dependencies
+None
+
+Created For
+Direct SQL Server connectivity (live backend)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: statement_entry.dart
+
+Location: lib/models/statement_entry.dart
+
+Purpose
+Data model representing a single statement transaction (date, particulars,
+amount, debit/credit type, running balance).
+
+Dependencies
+None
+
+Created For
+Statement mobile UI
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: account_statement.dart
+
+Location: lib/models/account_statement.dart
+
+Purpose
+Data model for a full statement: account details, period (raw dates —
+periodFrom/periodTo, formatted dd/mm/yyyy for display by whoever renders
+them, not a pre-formatted string), opening balance, entries, totals, and
+letterhead fields (address/station/IFSC/bank account) used by the PDF
+export. groupLabel/periodLabel (pre-formatted strings) and
+accountCode/panNo/email/mobile/gstNo (account-level letterhead fields no
+longer shown — the PDF letterhead now shows the selected firm's own
+name/PAN/GST instead, from CmpData, passed into PdfExportService/
+StatementPdfBuilder separately at export time, not sourced from this
+model) were removed once nothing referenced them anymore. (gstNo was a
+real bug fix: the letterhead's "GST NO." line was showing the account's
+PartyGstNo, not the firm's own GST, which for most accounts don't
+match.)
+
+Dependencies
+models/statement_entry.dart
+
+Created For
+Statement mobile UI; extended for PDF export
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: financial_year_option.dart
+
+Location: lib/models/financial_year_option.dart
+
+Purpose
+A financial year row from the SQL Server `fYear` table (CompID, fYear,
+dtFrom, dtTo, Def, ID): id, label (raw "2026-2027" text), real dtFrom/
+dtTo, isDefault. tableSuffix derives the 8-digit per-year table suffix
+(e.g. "20262027") from dtFrom.year/dtTo.year — never from the hyphenated
+label text, so the "-" never reaches a table name.
+
+Dependencies
+None
+
+Created For
+Fetching financial years from the fYear table
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: account_summary.dart
+
+Location: lib/models/account_summary.dart
+
+Purpose
+A ledger account for the account selection list: id, name, optional
+altCode/gstNo. letter derives the avatar initial from the name; idLabel
+formats "ID: n" or "ID: n | Alt Code: x".
+
+Dependencies
+None
+
+Created For
+Account selection flow, wired to real AccountMaster data
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: dummy_statement_data.dart
+
+Location: lib/data/dummy_statement_data.dart (removed)
+
+Purpose
+Provided placeholder transaction entries before any backend integration
+existed.
+
+Dependencies
+models/statement_entry.dart
+
+Created For
+Statement mobile UI
+
+Status
+Deprecated (removed; superseded by services/sql_server_statement_repository.dart)
+
+--------------------------------------------------------
+
+File Name: statement_repository.dart
+
+Location: lib/services/statement_repository.dart
+
+Purpose
+Abstract interface for fetching an AccountStatement, including which
+financial year's tables to query (financialYearSuffix, e.g. 20262027) and
+which firm's database (databaseName, the selected CompCode from
+FirmSelectionScreen). Lets StatementScreen be tested with a fake
+implementation instead of a real SQL Server connection.
+
+Dependencies
+models/account_statement.dart
+
+Created For
+Testability of the SQL Server-backed StatementScreen
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: sql_server_client.dart
+
+Location: lib/services/sql_server_client.dart
+
+Purpose
+Read-only wrapper around the SQL Server connection (pure-Dart `mssql`
+package). Only ever issues SELECT statements — rejects anything else
+before it reaches the connection, and exposes no write/execute method at
+all, per the project's read-only rule for this database. select() takes
+a databaseName per call (port/user/password are shared, but which
+database varies — 'Company' to discover firms, then whichever firm's
+CompCode is selected); reopens the connection if it differs from the
+currently-open one. The host is now read from
+DeviceActivationStore.instance.sqlServerHostOrThrow (this installation's
+own assigned SQL Server IP) instead of a fixed credential — throws if
+not yet activated. warmUp() opens the connection ahead of time (called
+from the splash screen, against 'Company') without waiting on or
+surfacing failures — those show up normally on the first real query.
+
+Dependencies
+config/sql_server_credentials.dart, services/device_activation_store.dart,
+mssql package
+
+Created For
+Direct SQL Server connectivity (live backend)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: sql_server_statement_repository.dart
+
+Location: lib/services/sql_server_statement_repository.dart
+
+Purpose
+Builds an AccountStatement directly from the SQL Server tables
+(AccountMaster, AccountOpeningBalance + financialYearSuffix,
+VoucherDetail + financialYearSuffix — the suffix comes from the financial
+year selected on LandingScreen, e.g. 20262027): account details, an
+opening balance carried forward from all transactions before the selected
+period (not just the fixed financial-year opening balance), transaction
+entries, running balance, and period totals. The opening balance is
+folded into totalDebit or totalCredit (whichever side it's on), matching
+the desktop printout where the Debit/Credit column totals include the
+opening balance row. Validates the suffix is exactly 8 digits before
+interpolating it into table names (table names can't be parameterized
+like query values). Takes a required databaseName (the selected firm's
+CompCode) passed to every SqlServerClient.select() call. Voucher rows are
+ordered by fDate, BillNo, fVID, fSno (matches the desktop app's row
+ordering within a day).
+
+Dependencies
+services/sql_server_client.dart, services/statement_repository.dart,
+models/account_statement.dart, models/statement_entry.dart
+
+Created For
+Direct SQL Server connectivity (live backend)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: financial_year_repository.dart
+
+Location: lib/services/financial_year_repository.dart
+
+Purpose
+Abstract interface for fetching the list of available FinancialYearOption
+rows for a given databaseName (the selected firm's CompCode) — fYear
+lives in that per-company database, not a shared one. Lets LandingScreen
+be tested with a fake implementation instead of a real SQL Server
+connection.
+
+Dependencies
+models/financial_year_option.dart
+
+Created For
+Testability of the SQL Server-backed LandingScreen
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: sql_server_financial_year_repository.dart
+
+Location: lib/services/sql_server_financial_year_repository.dart
+
+Purpose
+Fetches financial years directly from the SQL Server `fYear` table
+(SELECT ID, fYear, dtFrom, dtTo, Def, ordered by fYear DESC) in the
+given databaseName. isDefault is true when Def == ID (the current year's
+Def column equals its own ID; all other rows have Def = 0).
+
+Dependencies
+models/financial_year_option.dart, services/financial_year_repository.dart,
+services/sql_server_client.dart
+
+Created For
+Fetching financial years from the fYear table (live backend)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: account_repository.dart
+
+Location: lib/services/account_repository.dart
+
+Purpose
+Abstract interface for fetching the account list for a given
+databaseName (the selected firm's CompCode) — AccountMaster lives in that
+per-company database. Lets AccountSelectionScreen be tested with a fake
+implementation instead of a real SQL Server connection.
+
+Dependencies
+models/account_summary.dart
+
+Created For
+Testability of the SQL Server-backed AccountSelectionScreen
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: sql_server_account_repository.dart
+
+Location: lib/services/sql_server_account_repository.dart
+
+Purpose
+Fetches all ledger accounts from AccountMaster, alphabetically by name,
+in the given databaseName. Fetches in pages of 40 (OFFSET/FETCH) rather
+than one large query: a
+single response spanning multiple TDS packets trips a stream-reading bug
+in the pure-Dart `mssql` client ("Bad state: TDS stream ended
+unexpectedly"), confirmed via probing to start somewhere around 100-125
+rows on this table (1822 rows total). If a page still fails, it's retried
+at the same offset with a halved page size until it succeeds — every row
+is fetched exactly once, none skipped, however small a page has to
+shrink. Verified live: all 1822 AccountIDs fetched with zero retries
+needed at page size 40.
+
+Dependencies
+models/account_summary.dart, services/account_repository.dart,
+services/sql_server_client.dart
+
+Created For
+Fetching real accounts from AccountMaster (live backend)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: recent_accounts_store.dart
+
+Location: lib/services/recent_accounts_store.dart
+
+Purpose
+In-memory singleton tracking the last 2 accounts a statement was opened
+for (most-recent-first), read by AccountSelectionScreen's "Recently
+Viewed" row. Resets on app restart — no persistence requirement yet.
+
+Dependencies
+models/account_summary.dart
+
+Created For
+"Recently Viewed" section on the account selection screen
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: app_colors.dart
+
+Location: lib/theme/app_colors.dart
+
+Purpose
+Central color palette (header background, balance, debit/credit, buttons,
+brand red) so statement and landing widgets stay visually consistent.
+Debit = green, Credit = red. Also defines backgroundGradient — the shared
+soft blue/lavender gradient used behind Splash, Firm Selection, and
+Financial Year selection for a consistent pre-login visual identity.
+
+Dependencies
+None
+
+Created For
+Statement mobile UI; landing/dashboard entry screen
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: statement_screen.dart
+
+Location: lib/screens/statement_screen.dart
+
+Purpose
+Main Account Statement screen. Takes an injectable StatementRepository
+(testing-phase default: HttpStatementRepository, PHP API — to revert to
+the direct socket connection, use SqlServerStatementRepository,
+lib/services/sql_server_statement_repository.dart, unchanged), a
+companyCode (the firm's database name), an accountId, and a
+FinancialYearOption — all passed from AccountSelectionScreen for the real
+selected firm/account/financial year (defaults on the constructor,
+including companyCode = 'WSML', are only for standalone/manual use). The
+selected financial year drives
+everything date-related: the default period (FY start to today, or the
+full FY if it's a past year, via utils/financial_year.dart's
+defaultPeriodFor) and the date range picker's min/max bounds both come
+from the option's real dtFrom/dtTo, not an assumed calendar convention.
+financialYear.tableSuffix (derived from the real years, not the
+hyphenated fYear text) is passed to the repository for the per-year table
+names. Fetches the statement via FutureBuilder (loading/error states), assembles
+header, action buttons, table header, transaction rows, and period
+summary with responsive horizontal padding that scales with screen width.
+Wires Export PDF to PdfExportService.exportAndOpen (native save dialog,
+rename, auto-open — see pdf_export_service.dart), Filters to a date range
+picker that refetches the statement, and Search to a live client-side
+filter over the particulars column. The list is built as
+SingleChildScrollView -> ConstrainedBox(minHeight: viewport height) ->
+Column(mainAxisSize: min, mainAxisAlignment: spaceBetween) with two
+groups — [header/table/entries] and [PeriodSummaryCard] — so the summary
+card sticks to the very bottom of the screen when there are few entries
+(spaceBetween pushes it down to fill the extra space) instead of
+trailing right after the last row, while behaving as a normal scrollable
+list once enough entries make the content taller than the viewport. A
+floating "Closing Balance" bar (_ClosingBalanceBar, dark
+AppColors.summaryBackground) sits above the list content while scrolled
+near the top (real PeriodSummaryCard not visible yet) and fades out over
+the last ~140px of scroll as the user scrolls down, blending into the
+real PeriodSummaryCard once it's fully visible — driven by a
+ScrollController tracking distance from maxScrollExtent
+(_updateBottomBarOpacity), recalculated on scroll and after each rebuild
+(new data/filtered list can change content height). Never cached
+(transaction data changes too often to safely show stale) — a fetch
+failure (initial load or after picking a new date range) shows
+showConnectionErrorDialog ("No Internet
+Connection" + View Details) via a fire-and-forget side watcher on the
+fetch future, alongside the existing inline error text.
+
+Dependencies
+models/account_statement.dart, models/financial_year_option.dart,
+services/sql_server_statement_repository.dart,
+services/statement_repository.dart, services/pdf_export_service.dart,
+utils/financial_year.dart, utils/responsive.dart,
+widgets/account_header_card.dart, widgets/action_buttons_bar.dart,
+widgets/statement_table_header.dart, widgets/statement_row.dart,
+widgets/period_summary_card.dart
+
+Created For
+Statement mobile UI; direct SQL Server integration; Export PDF, period
+selection, and particulars search features
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: account_header_card.dart
+
+Location: lib/widgets/account_header_card.dart
+
+Purpose
+Dark header card, single-column vertical layout matching the provided
+mockup: "ACCOUNT HOLDER" label + name (no maxLines/overflow — wraps
+instead of clipping a long name) + branch/account subtitle, "NET
+BALANCE" + amount with DR/CR badge, a divider, then "PERIOD" + the date
+range formatted dd/mm/yyyy (computed from periodFrom/periodTo directly,
+not a pre-formatted string). The "GROUP"/"Bank Accounts" line from the
+original two-column layout was removed entirely per the redesign. Text
+sizes/spacing trimmed down (card was using more vertical space than
+needed); the PERIOD row is a spaceBetween Row (from-date left, to-date
+right) so the date range fills the card's full width instead of sitting
+left-aligned with empty space on the right.
+
+Dependencies
+theme/app_colors.dart
+
+Created For
+Statement mobile UI
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: action_buttons_bar.dart
+
+Location: lib/widgets/action_buttons_bar.dart
+
+Purpose
+Row of "Date Filter" / Export PDF / Search action pills below the header
+(label changed from "Filters" — this pill only ever opens the date-range
+picker).
+
+Dependencies
+theme/app_colors.dart
+
+Created For
+Statement mobile UI
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: period_summary_card.dart
+
+Location: lib/widgets/period_summary_card.dart
+
+Purpose
+Bottom summary card showing total debits, total credits, and closing
+balance for the statement period.
+
+Dependencies
+theme/app_colors.dart
+
+Created For
+Statement mobile UI
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: statement_row.dart
+
+Location: lib/widgets/statement_row.dart
+
+Purpose
+Single transaction row: date, particulars, and separate Debit/Credit
+amount columns (green for debit, red for credit). When showBalanceColumn
+is true (wide screens, see utils/responsive.dart), also shows a 5th
+Balance column; otherwise the running balance shows as a small "Bal: ..."
+caption line under the row instead, to avoid crowding narrow screens.
+
+Dependencies
+models/statement_entry.dart, theme/app_colors.dart
+
+Created For
+Statement mobile UI
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: statement_table_header.dart
+
+Location: lib/widgets/statement_table_header.dart
+
+Purpose
+Column header row (Date / Particulars / Debit / Credit) above the
+transaction list. Adds a 5th BALANCE header when showBalanceColumn is
+true (wide screens).
+
+Dependencies
+None
+
+Created For
+Statement mobile UI
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: statement_pdf_builder.dart
+
+Location: lib/services/statement_pdf_builder.dart
+
+Purpose
+Builds a PDF document matching the desktop statement printout format
+(letterhead, PAN/party/bank details, Date/Narration/Debit/Credit/Balance
+table). build() now takes firmName/firmPanNo/firmGstNo alongside the
+statement (threaded from FirmSelectionScreen's CompanySummary through
+Landing/AccountSelection/StatementScreen, the same way companyCode
+already was) — the letterhead's top line, "GST NO." line, and "PAN :"
+line all show the selected firm's own name/GST/PAN (CmpData), not the
+account's (AccountMaster.PartyGstNo previously showed here, a real bug
+— most accounts' own GST doesn't match their firm's). The party
+details block no longer repeats the name a second time (previously a
+centered accountHolder/address/email/mobile block above "Account
+Statement" — deleted, email/mobile aren't shown anywhere in the PDF
+anymore); "A/c of :" now directly shows the account whose statement is
+printed (statement.accountHolder) instead of AltCode. The Opening
+Balance row comes from AccountStatement.entries (first row), not a
+separately hardcoded row.
+
+Dependencies
+models/account_statement.dart, models/statement_entry.dart, pdf package
+
+Created For
+Export PDF feature
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: api_config.dart
+
+Location: lib/config/api_config.dart
+
+Purpose
+Resolves base URLs for the PHP HTTP layer — baseUrl for the SQL Server
+API (api_sqlserver/, a parallel, web-compatible data-access path
+alongside the direct mssql socket connection, which cannot work on
+web/browser targets), and mysqlApiBaseUrl for the registration/activation
+API (api_mysql/) — same dev server, different subfolder. Conditional on
+whether the running app is on the same machine as the PHP server:
+Windows/macOS/Linux desktop and web use localhost; Android/iOS (always a
+separate physical device) use the dev machine's LAN IP instead
+(_devMachineLanIp — update when the dev machine's network/IP changes).
+See docs/offline_cache_flow.txt appendix for the full explanation.
+
+Dependencies
+None
+
+Created For
+PHP HTTP API test path (isolating connectivity from the direct socket
+mechanism, without deleting it)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: statement_api.dart
+
+Location: lib/services/statement_api.dart (removed)
+
+Purpose
+HTTP client for the PHP statement endpoint.
+
+Dependencies
+config/api_config.dart, models/account_statement.dart
+
+Created For
+PHP/MySQL test API integration
+
+Status
+Deprecated (removed; superseded by services/sql_server_statement_repository.dart)
+
+--------------------------------------------------------
+
+File Name: config.php / statement.php (MySQL test API)
+
+Location: api/ (removed)
+
+Purpose
+Local PHP test API (MySQL) mirroring the eventual SQL Server response
+shape, used before direct SQL Server connectivity was built.
+
+Dependencies
+Database/sanjos_test_schema.sql
+
+Created For
+PHP/MySQL test API integration
+
+Status
+Deprecated (removed; PHP path dropped in favor of direct SQL Server
+connectivity)
+
+--------------------------------------------------------
+
+File Name: config.php / statement.php (SQL Server API)
+
+Location: api_sqlserver/ (removed)
+
+Purpose
+Prepared PHP/PDO_SQLSRV production API for the SQL Server backend, before
+the app was switched to connect directly instead.
+
+Dependencies
+None
+
+Created For
+SQL Server backend integration (superseded)
+
+Status
+Deprecated (removed; app connects directly via services/sql_server_client.dart)
+
+--------------------------------------------------------
+
+File Name: sanjos_test_schema.sql
+
+Location: Database/sanjos_test_schema.sql (removed)
+
+Purpose
+MySQL replica of the 3 SQL Server tables with dummy data, for local
+testing before direct SQL Server connectivity existed.
+
+Dependencies
+None
+
+Created For
+PHP/MySQL test API integration
+
+Status
+Deprecated (removed along with the PHP path)
+
+--------------------------------------------------------
+
+File Name: financial_year.dart
+
+Location: lib/utils/financial_year.dart
+
+Purpose
+defaultPeriodFor(financialYear) computes the default period to show for a
+FinancialYearOption: its real dtFrom to today, or the whole year if
+today falls outside it (a past financial year). Single source of truth
+so the default period always comes from the fYear table's real dates,
+not an assumed Apr 1 - Mar 31 calendar convention.
+
+Dependencies
+models/financial_year_option.dart
+
+Created For
+Deriving all financial-year-dependent dates from the selected FY
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: responsive.dart
+
+Location: lib/utils/responsive.dart
+
+Purpose
+responsiveHorizontalPadding(width) returns breakpoint-based horizontal
+padding (10-72) so statement content fills the full screen width on
+large screens with proportionally more breathing room, while staying
+compact on small phones. showsBalanceColumn(width) decides whether the
+statement table shows a full 5th Balance column (width >= 640) or the
+running balance as a small caption line under each row instead (narrower
+screens), so the row layout never feels congested.
+
+Dependencies
+None
+
+Created For
+Fully responsive Statement screen layout
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: http_financial_year_repository.dart
+
+Location: lib/services/http_financial_year_repository.dart
+
+Purpose
+Fetches financial years from the PHP test API (api_sqlserver/financial_years.php)
+via HTTP GET instead of connecting to SQL Server directly, passing
+databaseName as the `db` query parameter and
+DeviceActivationStore.instance.sqlServerHostOrThrow as the `host` query
+parameter. Current default implementation for LandingScreen during this
+testing phase.
+
+Dependencies
+config/api_config.dart, models/financial_year_option.dart,
+services/financial_year_repository.dart, services/device_activation_store.dart,
+http package
+
+Created For
+PHP HTTP API test path
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: http_account_repository.dart
+
+Location: lib/services/http_account_repository.dart
+
+Purpose
+Fetches the account list from the PHP test API (api_sqlserver/accounts.php)
+via HTTP GET instead of connecting to SQL Server directly (single request,
+no pagination workaround needed — PDO_SQLSRV on the PHP side doesn't have
+the young mssql package's multi-packet stream bug), passing databaseName
+as the `db` query parameter and
+DeviceActivationStore.instance.sqlServerHostOrThrow as the `host` query
+parameter. Current default implementation for AccountSelectionScreen
+during this testing phase.
+
+Dependencies
+config/api_config.dart, models/account_summary.dart,
+services/account_repository.dart, services/device_activation_store.dart,
+http package
+
+Created For
+PHP HTTP API test path
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: http_statement_repository.dart
+
+Location: lib/services/http_statement_repository.dart
+
+Purpose
+Fetches an AccountStatement from the PHP test API (api_sqlserver/statement.php)
+via HTTP GET instead of connecting to SQL Server directly, passing
+databaseName as the `db` query parameter and
+DeviceActivationStore.instance.sqlServerHostOrThrow as the `host` query
+parameter. Current default implementation for StatementScreen during
+this testing phase.
+
+Dependencies
+config/api_config.dart, models/account_statement.dart,
+models/statement_entry.dart, services/statement_repository.dart,
+services/device_activation_store.dart, http package
+
+Created For
+PHP HTTP API test path
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: config.php (SQL Server test API)
+
+Location: api_sqlserver/config.php
+
+Purpose
+PDO/pdo_sqlsrv connection for the PHP test API, reached over HTTP instead
+of a raw TDS socket. No fixed host or database anymore — both are
+supplied per request. get_db_connection(string $host, string
+$databaseName) builds the DSN from both; get_requested_host() validates
+the `host` query parameter (IPv4 format) the same defensive way
+get_requested_database_name() validates `db`. The host is this
+installation's own SQL Server IP, assigned at activation and sent by the
+app on every request (see api_mysql/ and
+DeviceActivationStore.sqlServerHost). Plus shared CORS/JSON headers.
+The DSN sets LoginTimeout=5 explicitly — found via a live production
+debugging session on the IIS/Plesk host (multiprosoftware.net): that
+server's PHP max_execution_time is only 10s, well under the driver's own
+default connect timeout, so an unreachable SQL Server host got the whole
+script killed by PHP mid-connection-attempt before the catch block below
+ever ran — the response came back as a completely empty 500 (no error
+text at all), which looked identical to several other suspected causes
+(json_encode() failing on non-UTF-8 driver error text — also fixed here
+via JSON_INVALID_UTF8_SUBSTITUTE; IIS replacing error responses — see
+web.config) until the server's actual PHP error log (Plesk → Logs) was
+checked and showed the true cause: "Maximum execution time of 10 seconds
+exceeded" immediately after "TCP Provider: The wait operation timed
+out." Failing fast at 5s leaves headroom for get_db_connection's catch
+block to actually finish outputting a real JSON error within budget.
+
+Dependencies
+Requires the Microsoft pdo_sqlsrv PHP extension and the Microsoft ODBC
+Driver for SQL Server at the OS level (confirmed available on the IIS/
+Plesk host at multiprosoftware.net/upgrade/api_sqlserver; GoDaddy's
+Linux hosting at multiprosoftware.in has pdo_sqlsrv but not the OS-level
+ODBC driver, so api_sqlserver was moved to the IIS host — see
+lib/config/api_config.dart, which now splits baseUrl (IIS) from
+mysqlApiBaseUrl (GoDaddy, unaffected, MySQL only))
+
+Created For
+PHP HTTP API test path
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: web.config
+
+Location: api_sqlserver/web.config
+
+Purpose
+IIS-specific: <httpErrors existingResponse="PassThrough" /> tells IIS to
+leave a response alone whenever the PHP script already wrote one,
+instead of IIS's default behavior of silently replacing any error-status
+response with its own blank/custom error page. Added while debugging the
+empty-500 issue on the IIS/Plesk host (see config.php) — turned out not
+to be the actual cause (that was PHP's max_execution_time, see
+config.php's LoginTimeout note) but is harmless/correct to keep, and
+guards against a real instance of this same class of problem in the
+future. Only relevant on IIS hosting — no equivalent needed for
+api_mysql/ (GoDaddy/Apache doesn't do this).
+
+Dependencies
+None
+
+Created For
+Debugging api_sqlserver's empty-500 response on IIS/Plesk hosting
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: financial_years.php
+
+Location: api_sqlserver/financial_years.php
+
+Purpose
+GET endpoint returning all financial years from the fYear table, ordered
+by fYear DESC. isDefault is true when Def == ID, same convention as
+SqlServerFinancialYearRepository. Reads both `host` and `db` query
+parameters now (get_requested_host/get_requested_database_name).
+Verified live against the real WSML database (4 years returned, matching
+the direct-socket path exactly) and earlier against the sanjos test
+server (11 years).
+
+Dependencies
+api_sqlserver/config.php
+
+Created For
+PHP HTTP API test path
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: accounts.php
+
+Location: api_sqlserver/accounts.php
+
+Purpose
+GET endpoint returning all ledger accounts from AccountMaster,
+alphabetically by name, as a single JSON array — no pagination needed
+(PDO_SQLSRV, unlike the young pure-Dart mssql client, handles the full
+result set in one response). Reads both `host` and `db` query parameters
+now. Verified live against the real WSML database
+(all 1822 accounts returned in a single ~0.2s request, confirming the
+mssql package's "TDS stream ended unexpectedly" bug was specific to that
+package, not the data or network) and earlier against the sanjos test
+server (87 accounts).
+
+Dependencies
+api_sqlserver/config.php
+
+Created For
+PHP HTTP API test path
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: statement.php (SQL Server test API)
+
+Location: api_sqlserver/statement.php
+
+Purpose
+GET endpoint porting the exact logic of sql_server_statement_repository.dart
+to PHP: DC/DebitOrCredit convention 0=Debit/1=Credit, opening balance
+carried forward from transactions before the selected period, opening
+balance folded into totalDebit/totalCredit, per-year table names built
+from financial_year_suffix. Voucher rows ordered by fDate, BillNo, fVID,
+fSno. Reads both `host` and `db` query parameters now. Verified live
+against the real WSML database
+(account 2314, JYOTI AUTO SPARES (N) — opening balance and transaction
+sequence match the direct-socket path exactly) and earlier against the
+sanjos test server (account 100, CASH IN HAND).
+
+Dependencies
+api_sqlserver/config.php
+
+Created For
+PHP HTTP API test path
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: app_database.dart
+
+Location: lib/database/app_database.dart
+
+Purpose
+Drift-generated local SQLite database for the offline/fast-startup cache.
+Defines three tables: CachedCompanies (mirrors Company db's CmpData: id,
+code, name, gstNo, panNo — not company-scoped, it's the top-level firm
+list itself), CachedFinancialYears (mirrors fYear: companyCode, id, label,
+dtFrom, dtTo, isDefaultYear), and CachedAccounts (mirrors AccountMaster:
+companyCode, id, name, altCode, gstNo). The latter two are scoped by
+companyCode (composite primary key {companyCode, id}) since each firm has
+its own fYear/AccountMaster rows in its own database — switching firms
+must not mix or wipe another firm's cached rows. schemaVersion 3, with a
+MigrationStrategy.onUpgrade: from v1 drops/recreates the (pure cache, no
+real data) financial-year/account tables and creates CachedCompanies;
+from v2 adds the panNo column (added late — its absence here silently
+dropped CompanySummary.panNo on the cached read path even though
+CachedCompanyRepository's remote fetch had it, since FirmSelectionScreen
+always reads through this cache once one exists).
+Exposes a single shared instance (AppDatabase.instance — constructor is
+private, never call AppDatabase() directly) and atomic
+replace-rows-for-this-scope methods (replaceCompanies unscoped;
+replaceFinancialYears/replaceAccounts scoped by companyCode) used by the
+cached repositories to overwrite just their own rows in one transaction.
+
+Dependencies
+database/connection/connection.dart, package:drift
+
+Created For
+Offline/fast-startup local cache for Companies + FYear + AccountMaster
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: app_database.g.dart
+
+Location: lib/database/app_database.g.dart
+
+Purpose
+Generated by build_runner (dart run build_runner build) from
+app_database.dart's @DriftDatabase annotation. Not hand-edited; regenerate
+whenever the table definitions in app_database.dart change.
+
+Dependencies
+database/app_database.dart
+
+Created For
+Offline/fast-startup local cache for FYear + AccountMaster
+
+Status
+Active (generated)
+
+--------------------------------------------------------
+
+File Name: connection.dart
+
+Location: lib/database/connection/connection.dart
+
+Purpose
+Picks the platform-appropriate drift QueryExecutor at compile time via a
+conditional import (native.dart on dart.library.io, web.dart on
+dart.library.js_interop, unsupported.dart otherwise). Lets app_database.dart
+stay platform-agnostic.
+
+Dependencies
+database/connection/native.dart, database/connection/web.dart,
+database/connection/unsupported.dart
+
+Created For
+Offline/fast-startup local cache for FYear + AccountMaster
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: native.dart
+
+Location: lib/database/connection/native.dart
+
+Purpose
+Native (Android/iOS/macOS/Windows/Linux) drift backend: a real SQLite file
+(multiproviewer_cache.sqlite) in the app's documents directory, opened on
+a background isolate via NativeDatabase.createInBackground. Verified live
+on Windows: account list loaded correctly from this file with the PHP
+backend fully unreachable.
+
+Dependencies
+package:drift/native.dart, package:path_provider, package:path,
+package:sqlite3_flutter_libs
+
+Created For
+Offline/fast-startup local cache for FYear + AccountMaster
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: web.dart
+
+Location: lib/database/connection/web.dart
+
+Purpose
+Web drift backend: WebAssembly SQLite backed by OPFS (preferred) or
+IndexedDB, run in a worker (WasmDatabase.open). Requires sqlite3.wasm and
+drift_worker.js under web/ — generate with
+`dart run drift_dev make-web-assets` before building/serving the web
+target. Not yet generated/tested in this project as of this entry.
+
+Dependencies
+package:drift/wasm.dart
+
+Created For
+Offline/fast-startup local cache for FYear + AccountMaster (web target)
+
+Status
+Active (untested — web asset generation still pending)
+
+--------------------------------------------------------
+
+File Name: unsupported.dart
+
+Location: lib/database/connection/unsupported.dart
+
+Purpose
+Fallback for the conditional import in connection.dart: throws
+UnsupportedError if built for a platform with neither dart:io nor a web
+target. Should never actually be selected in practice.
+
+Dependencies
+package:drift/drift.dart
+
+Created For
+Offline/fast-startup local cache for FYear + AccountMaster
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: cached_financial_year_repository.dart
+
+Location: lib/services/cached_financial_year_repository.dart
+
+Purpose
+CachedFinancialYearRepository implements FinancialYearRepository:
+stale-while-revalidate wrapper over another repository (the "remote" —
+currently HttpFinancialYearRepository). Returns the cached copy instantly
+if present while refreshing in the background (fire-and-forget); if the
+cache is empty (first run), awaits the remote fetch directly and seeds
+the cache. Wired as LandingScreen's default. All methods
+(fetchFinancialYears/refreshNow/watchFinancialYears) take a databaseName
+(the selected firm's CompCode) and scope the cache read/write/watch to
+that company only — switching firms doesn't mix or wipe another firm's
+cached years. Also exposes refreshNow() (an explicit, error-propagating
+refresh for pull-to-refresh) and watchFinancialYears() (a reactive drift
+Stream over the cache table, so LandingScreen's StreamBuilder updates the
+instant any write — background or manual — completes).
+
+Dependencies
+database/app_database.dart, services/financial_year_repository.dart,
+models/financial_year_option.dart, package:drift
+
+Created For
+Offline/fast-startup local cache for FYear; reactive UI updates and
+manual pull-to-refresh
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: cached_account_repository.dart
+
+Location: lib/services/cached_account_repository.dart
+
+Purpose
+CachedAccountRepository implements AccountRepository:
+stale-while-revalidate wrapper over another repository (the "remote" —
+currently HttpAccountRepository). Returns the cached copy instantly if
+present while refreshing in the background (fire-and-forget); if the
+cache is empty (first run), awaits the remote fetch directly and seeds
+the cache. Wired as AccountSelectionScreen's default. Verified live:
+populated via HTTP, then with the PHP server killed entirely, a fresh
+app launch still rendered the account list correctly, sourced purely
+from this cache. All methods (fetchAccounts/refreshNow/watchAccounts)
+take a databaseName (the selected firm's CompCode) and scope the cache
+read/write/watch to that company only — switching firms doesn't mix or
+wipe another firm's cached accounts. Also exposes refreshNow() (an
+explicit, error-propagating refresh for pull-to-refresh) and
+watchAccounts() (a reactive drift Stream over the cache table, so
+AccountSelectionScreen's StreamBuilder updates the instant any write —
+background or manual — completes).
+
+Dependencies
+database/app_database.dart, services/account_repository.dart,
+models/account_summary.dart, package:drift
+
+Created For
+Offline/fast-startup local cache for AccountMaster; reactive UI updates
+and manual pull-to-refresh
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: connection_error_dialog.dart
+
+Location: lib/widgets/connection_error_dialog.dart
+
+Purpose
+showConnectionErrorDialog(context, error): shared "No Internet
+Connection" popup shown whenever a live backend fetch fails (financial
+years, accounts, statement, or a manual pull-to-refresh). Includes a
+"View Details" button that opens a second dialog with the raw
+error.toString() (developer-facing diagnostic), and an OK button to
+dismiss. Deliberately NOT shown for the silent background
+stale-while-revalidate refresh in CachedFinancialYearRepository/
+CachedAccountRepository — that stays invisible by design; this dialog is
+only for failures the user is actively waiting on (cold start, pull-to-
+refresh, statement fetch).
+
+Dependencies
+None
+
+Created For
+Surfacing fetch failures to the customer with a developer-diagnosable
+error detail view
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: cached_financial_years.sql
+
+Location: Table Structures/Sqlite structures/cached_financial_years.sql
+
+Purpose
+Documents the exact SQLite DDL drift generates for the cached_financial_years
+table (lib/database/app_database.dart -> CachedFinancialYears), with a
+column-by-column mapping back to the Dart fields and the original fYear
+columns it mirrors.
+
+Dependencies
+None (reference/documentation file)
+
+Created For
+Offline/fast-startup local cache for FYear — schema reference
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: cached_accounts.sql
+
+Location: Table Structures/Sqlite structures/cached_accounts.sql
+
+Purpose
+Documents the exact SQLite DDL drift generates for the cached_accounts
+table (lib/database/app_database.dart -> CachedAccounts), with a
+column-by-column mapping back to the Dart fields and the original
+AccountMaster columns it mirrors.
+
+Dependencies
+None (reference/documentation file)
+
+Created For
+Offline/fast-startup local cache for AccountMaster — schema reference
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: offline_cache_flow.txt
+
+Location: docs/offline_cache_flow.txt
+
+Purpose
+Plain-language, numbered walkthrough of the full offline-cache data flow
+for Financial Years and Accounts: splash -> landing -> account selection,
+first-run vs. cached-run behavior, the stale-while-revalidate background
+refresh, why Statement Screen is never cached, offline behavior with an
+empty vs. populated cache, and how server-side updates propagate (full
+refresh on every launch, not incremental — deliberately deferred).
+Appendix covers how the app resolves the PHP API's base URL (localhost
+on the dev machine itself vs. LAN IP for a physical Android/iOS device).
+
+Dependencies
+None (reference/documentation file)
+
+Created For
+User-facing explanation of the offline cache mechanism
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: company_summary.dart
+
+Location: lib/models/company_summary.dart
+
+Purpose
+CompanySummary { id, code, name, gstNo, panNo } — a firm/company row from
+the Company database's CmpData table, shown on FirmSelectionScreen.
+`code` (CompCode) becomes the databaseName for everything fetched
+afterward (financial years, accounts, statements); `name`/`panNo`/`gstNo`
+are threaded down through Landing/AccountSelection/StatementScreen the
+same way, ending up in the exported PDF's letterhead/GST/PAN lines (see
+statement_pdf_builder.dart) instead of the account's own name/GST/PAN.
+Value
+equality by id, same reasoning as FinancialYearOption (a reactive drift
+Stream rebuilds every instance on each emission, so identity comparison
+would break).
+
+Dependencies
+None
+
+Created For
+Firm/company selection (first step after Splash)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: company_repository.dart
+
+Location: lib/services/company_repository.dart
+
+Purpose
+Abstract interface for fetching the firm list. Unlike
+AccountRepository/FinancialYearRepository, fetchCompanies() takes no
+databaseName — it always targets the fixed 'Company' database, since
+that's how a firm's own database name gets discovered in the first
+place. Lets FirmSelectionScreen be tested with a fake implementation.
+
+Dependencies
+models/company_summary.dart
+
+Created For
+Testability of the SQL Server-backed FirmSelectionScreen
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: sql_server_company_repository.dart
+
+Location: lib/services/sql_server_company_repository.dart
+
+Purpose
+Fetches firms directly from the fixed 'Company' database's CmpData table
+(SELECT CompID, CompCode, CompName, GstNo, PanNo, filtered to non-empty
+CompCode AND non-empty CompName — some CmpData rows have a null/blank
+name and must not show as an unlabeled row in the firm list — ordered by
+CompName). PanNo becomes CompanySummary.panNo, later shown as the firm's
+own PAN in the exported statement PDF (see statement_pdf_builder.dart)
+instead of the account's. Read-only via SqlServerClient.
+
+Dependencies
+models/company_summary.dart, services/company_repository.dart,
+services/sql_server_client.dart
+
+Created For
+Fetching real firms from CmpData (live backend)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: http_company_repository.dart
+
+Location: lib/services/http_company_repository.dart
+
+Purpose
+Fetches the firm list from the PHP API (api_sqlserver/companies.php) via
+HTTP GET instead of connecting to SQL Server directly, passing
+DeviceActivationStore.instance.sqlServerHostOrThrow as the `host` query
+parameter (the database name is always the fixed 'Company', but the
+server it lives on still varies per installation). Current default
+implementation for FirmSelectionScreen.
+
+Dependencies
+config/api_config.dart, models/company_summary.dart,
+services/company_repository.dart, services/device_activation_store.dart,
+http package
+
+Created For
+PHP HTTP API test path
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: cached_company_repository.dart
+
+Location: lib/services/cached_company_repository.dart
+
+Purpose
+CachedCompanyRepository implements CompanyRepository:
+stale-while-revalidate wrapper over another repository (the "remote" —
+currently HttpCompanyRepository). Returns the cached copy instantly if
+present while refreshing in the background (fire-and-forget); if the
+cache is empty (first run), awaits the remote fetch directly and seeds
+the cache. Not company-scoped (this IS the top-level firm list). Also
+exposes refreshNow() (explicit, error-propagating refresh for
+pull-to-refresh) and watchCompanies() (a reactive drift Stream so
+FirmSelectionScreen's StreamBuilder updates the instant any write
+completes).
+
+Dependencies
+database/app_database.dart, services/company_repository.dart,
+models/company_summary.dart, package:drift
+
+Created For
+Offline/fast-startup local cache for the firm list
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: firm_card.dart
+
+Location: lib/widgets/firm_card.dart
+
+Purpose
+List item for FirmSelectionScreen: white card with a soft drop shadow (no
+border), company name in a single consistent color (black87 — no more
+per-card color cycling), an optional "# GSTIN: ..." line below, and a
+trailing chevron inside a small grey circle button. No status/active
+badge (no confirmed CmpData column for it yet, and explicitly excluded
+from the redesign). Name Text has no maxLines/overflow constraint — a
+long name wraps onto a second line within the card instead of being
+clipped with an ellipsis.
+
+Dependencies
+None
+
+Created For
+Firm/company selection screen
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: firm_selection_screen.dart
+
+Location: lib/screens/firm_selection_screen.dart
+
+Purpose
+First screen after Splash: lets the user pick which firm to work with.
+Redesigned to match the "Welcome back" mockup: soft gradient background
+(AppColors.backgroundGradient), large centered brand logo, small
+"MULTIPRO SOFTWARE" wordmark, "Hi, <contact name>" title (falls back to
+"Welcome back" if DeviceActivationStore.instance.contactName isn't set
+yet — the name comes from the `login` table's Username column, synced
+locally by check_status.php/register.php, see device_activation_store.dart),
+"Select an organization to manage your accounts." subtitle, white search field
+("Search organization...") with a soft drop shadow, list of FirmCards (no
+per-name color cycling, no status badge). Default: CachedCompanyRepository
+wrapping HttpCompanyRepository (PHP API) as the remote — same
+stale-while-revalidate/reactive-watch/pull-to-refresh/"No Internet
+Connection"-dialog pattern as LandingScreen/AccountSelectionScreen.
+Tapping a firm navigates to LandingScreen, passing the selected
+CompanySummary.code as companyCode (the database name for every
+subsequent fetch) and .name as companyName (display only, shown on
+LandingScreen). The search field is pinned to the top via a
+SliverPersistentHeader (StickyHeaderDelegate) between the header content
+and the firm list slivers, so it stays reachable without scrolling back
+up through a long firm list.
+
+Dependencies
+database/app_database.dart, models/company_summary.dart,
+services/company_repository.dart, services/cached_company_repository.dart,
+services/http_company_repository.dart, theme/app_colors.dart,
+utils/responsive.dart, widgets/connection_error_dialog.dart,
+widgets/firm_card.dart, widgets/sticky_header_delegate.dart,
+screens/landing_screen.dart
+
+Created For
+Firm/company selection (first step after Splash); per-firm dynamic
+database routing
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: companies.php
+
+Location: api_sqlserver/companies.php
+
+Purpose
+GET endpoint returning every firm from the fixed 'Company' database's
+CmpData table (CompID, CompCode, CompName, GstNo — non-empty CompCode AND
+non-empty CompName only, so rows with a null/blank name never show as an
+unlabeled row), alphabetically by name. The database name is always the
+fixed 'Company' — never takes a `db` request parameter, since this is how
+a firm's own database name gets discovered in the first place — but the
+server it lives on still varies per installation, so `host` is still
+required (get_requested_host()).
+
+Dependencies
+api_sqlserver/config.php
+
+Created For
+PHP HTTP API test path; firm/company discovery
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: sticky_header_delegate.dart
+
+Location: lib/widgets/sticky_header_delegate.dart
+
+Purpose
+StickyHeaderDelegate: a SliverPersistentHeaderDelegate wrapping a fixed-
+height child widget, used with SliverPersistentHeader(pinned: true) to
+pin the search field to the top of FirmSelectionScreen and
+AccountSelectionScreen's CustomScrollViews. Lets the user search without
+scrolling back up through a long firm/account list.
+
+Dependencies
+None
+
+Created For
+Sticky search bar on Firm Selection and Account Selection screens
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: pdf_export_service.dart
+
+Location: lib/services/pdf_export_service.dart
+
+Purpose
+PdfExportService.exportAndOpen(context, statement, {required firmName,
+required firmPanNo, required firmGstNo}): the Export PDF flow.
+firmName/firmPanNo/firmGstNo (the selected firm's own name/PAN/GST from
+CmpData, not the account's) are threaded straight through to
+StatementPdfBuilder.build. Builds the PDF,
+then shows the native "Save As" dialog (FilePicker.saveFile) with a
+suggested filename — its editable filename field IS the "rename before
+saving" step, no separate custom dialog. Web: saveFile's bytes trigger a
+plain browser download (no real filesystem, no forced auto-open —
+browser sandbox limitation). Android/iOS/Windows/macOS/Linux: the plugin
+writes the bytes itself once a destination is picked; _pickAndSave hands
+the returned path to finalizePdfPath (see pdf_platform.dart), then
+pathToOpen resolves the path actually passed to OpenFilex.open. Two real
+bugs found in live testing, both fixed by narrowing what touches the
+picker's returned path on Android/iOS (a content:// URI or sandboxed
+reference): (1) the original version tried to dart:io-inspect/rename
+that path unconditionally, which threw and got misread as a
+storage-permission failure even though the file had already saved
+correctly — check/rename now only happens on desktop, a guaranteed real
+filesystem path. (2) OpenFilex.open never actually opened the file on
+Android — it builds a java.io.File from the given path and checks
+File.exists(), which silently fails for a content:// URI (no error
+shown) — pathToOpen now writes a second copy to the app's own temp
+directory on Android/iOS specifically for OpenFilex to open, leaving the
+user's chosen save destination untouched. On any write failure that
+still occurs (legacy Android <=28 permission edge case), requests
+Permission.storage via permission_handler and retries once; if still
+denied, offers openAppSettings() via a dialog.
+
+Dependencies
+models/account_statement.dart, services/statement_pdf_builder.dart,
+services/pdf_export/pdf_platform.dart, file_picker package,
+open_filex package, permission_handler package
+
+Created For
+Export PDF: rename before saving, native save-location picker, auto-open
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: pdf_platform.dart / pdf_platform_io.dart / pdf_platform_web.dart
+
+Location: lib/services/pdf_export/
+
+Purpose
+Conditional-import wrapper (pdf_platform.dart: `import
+'pdf_platform_web.dart' if (dart.library.io) 'pdf_platform_io.dart'`,
+same pattern as database/connection/connection.dart) isolating the
+platform-specific pieces PdfExportService needs: finalizePdfPath,
+requestStoragePermissionIfNeeded (legacy Android <=28 only, no-op
+everywhere else), and pathToOpen. finalizePdfPath only touches the path
+with dart:io File on Windows/macOS/Linux (ensuring it ends in .pdf,
+renaming into place if needed) — on Android/iOS the path
+FilePicker.saveFile returns can be a content:// URI or sandboxed
+reference that dart:io can't safely inspect/rename, so it's returned
+as-is there, trusting the plugin's own write. pathToOpen fixes a related
+bug found in live testing: OpenFilex.open on Android builds a
+java.io.File from whatever path it's given and checks File.exists() on
+it — a content:// URI fails that check silently (no exception, no error
+shown, the file just never opens), so on Android/iOS pathToOpen writes a
+second copy of the PDF bytes to the app's own temp directory
+(path_provider's getTemporaryDirectory — always a real, openable path)
+and returns that instead; the user's actual chosen save destination is
+untouched. Windows/macOS/Linux already get a real path from
+finalizePdfPath, so pathToOpen returns it unchanged there. Necessary
+because dart:io cannot be imported at all in code compiled for web —
+pdf_platform_web.dart provides web-safe no-op stubs with matching
+signatures so the import resolves without pulling dart:io into the web
+build.
+
+Dependencies
+permission_handler, path_provider packages (pdf_platform_io.dart only)
+
+Created For
+Export PDF: web-safe platform branching for the save/permission logic
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: device_activation_store.dart
+
+Location: lib/services/device_activation_store.dart
+
+Purpose
+Persists this installation's registration/activation state across
+launches via SharedPreferences (works identically on
+Windows/Android/iOS/web): registrationId (the MySQL login table row ID,
+set right after registering), isActive (cached locally, re-verified on
+every launch by SplashScreen — see splash_screen.dart — rather than
+trusted forever, so a server-side deactivation actually takes effect),
+and sqlServerHost (the IP fetched on activation, becoming this
+installation's permanent SQL Server host). setDeactivated({deviceMismatch})
+flips isActive back to false without clearing sqlServerHost — its
+continued presence is how AppLauncher tells "never activated" apart from
+"was activated, now revoked" (PendingActivationScreen's red vs. plain
+variant) without a separate persisted flag; the deviceMismatch flag is
+persisted separately (see the `deviceMismatch` getter) so a cold
+AppLauncher launch — not just the live SplashScreen check that first
+discovered it — shows the right copy ("this device isn't authorized"
+vs. a generic admin deactivation). setActivated() clears deviceMismatch
+again. webFallbackDeviceId/setWebFallbackDeviceId back the web-only
+fallback in device_id_provider.dart (no browser exposes a real device
+ID). contactName/setContactName holds the `login` row's Username (set
+right after registering, refreshed on every SplashScreen/
+PendingActivationScreen re-check since check_status.php always returns
+it) — read by FirmSelectionScreen for its "Hi, <name>" greeting.
+load() must be awaited once at startup (see AppLauncher in
+main.dart) before any getter is read. sqlServerHostOrThrow is a
+device-wide constant read directly by SqlServerClient and every
+Http*Repository — NOT threaded through repository/screen call sites the
+way the per-request companyCode is, since one installation is
+permanently tied to one SQL Server.
+
+Dependencies
+shared_preferences package
+
+Created For
+Registration/activation gate; dynamic per-installation SQL Server host
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: activation_status.dart
+
+Location: lib/models/activation_status.dart
+
+Purpose
+ActivationStatus { isActive, ip, deviceMismatch } — result of checking an
+installation's activation status (api_mysql/check_status.php). ip is
+only ever non-null when isActive is true. deviceMismatch is true when
+this row belongs to a different device now (each `login` row is bound
+to one device — see register.php/device_id_provider.dart) — distinct
+from a normal deactivation so the app can show different copy.
+
+Dependencies
+None
+
+Created For
+Registration/activation gate
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: activation_repository.dart
+
+Location: lib/services/activation_repository.dart
+
+Purpose
+Abstract interface: register({companyName, contactName, phone}) (returns
+a RegistrationOutcome — the backend looks the phone number up first, so
+this can be a brand-new row, an existing active/inactive row for the
+same phone+name reinstalling, or throw PhoneNumberInUseException if the
+phone belongs to a different name) and checkStatus(registrationId). Lets
+the registration/pending screens be tested with a fake implementation
+instead of a real MySQL connection.
+
+Dependencies
+models/activation_status.dart, models/registration_outcome.dart
+
+Created For
+Testability of the MySQL-backed registration/pending screens
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: registration_outcome.dart
+
+Location: lib/models/registration_outcome.dart
+
+Purpose
+RegistrationOutcome { id, existing, isActive, ip } — result of
+ActivationRepository.register(). existing distinguishes a brand-new
+registration (existing: false, always shows the plain "under review"
+pending screen) from a reinstall of an already-known phone+name
+(existing: true — isActive/ip reflect that row's real current status,
+letting an already-active customer skip straight back into the app, or
+showing the red "deactivated" pending variant if it isn't active).
+
+Dependencies
+None
+
+Created For
+Reinstall-without-re-review flow (an active customer reinstalling
+shouldn't have to wait for review again)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: http_activation_repository.dart
+
+Location: lib/services/http_activation_repository.dart
+
+Purpose
+Talks to the registration/activation API (api_mysql/) over HTTP.
+register() POSTs JSON {compName, userName, phone, deviceId, platform}
+(deviceId/platform from DeviceIdProvider, read internally — not part of
+the ActivationRepository interface's public signature, same "device-wide
+constant read directly" reasoning as sqlServerHost) to register.php,
+returns a RegistrationOutcome (id, existing, isActive, ip); a 409
+response throws PhoneNumberInUseException instead. checkStatus() GETs
+check_status.php?id=...&deviceId=..., returns an ActivationStatus
+(including deviceMismatch).
+
+Dependencies
+config/api_config.dart, models/activation_status.dart,
+models/registration_outcome.dart, services/activation_repository.dart,
+services/device_id_provider.dart, http package
+
+Created For
+Registration/activation gate
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: device_id_provider.dart
+
+Location: lib/services/device_id_provider.dart
+
+Purpose
+DeviceIdProvider.getDeviceId() — one real, OS-level device identifier
+behind a single function so every other layer (register.php,
+check_status.php, admin_tool) just sees a plain string, no platform
+branching anywhere else: ANDROID_ID on Android (via the separate
+`android_id` package — device_info_plus stopped exposing this itself in
+4.0, always returns null there now), identifierForVendor on iOS (via
+device_info_plus), a registry-backed machine GUID on Windows (via
+device_info_plus). No browser exposes a real device ID to any web app
+for anyone, ever (a deliberate privacy restriction, not an
+implementation gap) — web (and any other platform) falls back to a
+random ID generated once and persisted via
+DeviceActivationStore.webFallbackDeviceId, explicitly weaker than the
+other three (resettable by clearing browser storage) but the best
+available option there; confirmed acceptable by the user with that
+tradeoff understood. getPlatformLabel() returns "Android"/"iOS"/
+"Windows"/"Web"/etc. — display-only, shown in admin_tool, nothing in the
+activation logic depends on it.
+
+Dependencies
+android_id package, device_info_plus package, services/device_activation_store.dart
+
+Created For
+Per-device activation rows — one customer account can have several
+simultaneously-active devices (e.g. their phone and their Windows PC),
+each individually approved by the onboarding team
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: welcome_registration_screen.dart
+
+Location: lib/screens/welcome_registration_screen.dart
+
+Purpose
+First screen a fresh install ever sees (see AppLauncher in main.dart):
+gradient background (AppColors.backgroundGradient), centered logo,
+"Welcome to MultiPro Software" title, subtitle, an elevated white card
+with Legal Full Name / Company Name / Mobile Number (+91 prefix) fields
+and a "Complete Profile" button, Terms/Privacy footer. Validates
+non-empty names and an exact 10-digit phone before submitting. On
+submit: POSTs via ActivationRepository.register (persists the returned
+id via DeviceActivationStore.setRegistrationId either way), then branches
+on the RegistrationOutcome — active+ip (this exact device reconnecting to
+an already-active row) -> setActivated + straight to SplashScreen,
+skipping the review wait entirely; otherwise -> PendingActivationScreen
+(deactivated: outcome.existing, i.e. red variant only if this exact
+device's row was already known and has since been deactivated, vs. the
+plain "under review" copy for a genuinely new row — which, since
+register.php now keys rows by (Phone, DeviceId) rather than Phone alone,
+covers both a brand-new customer AND an additional device for a known
+customer identically: both just wait for their own independent review).
+A PhoneNumberInUseException (phone already registered under a different
+name) shows an inline AlertDialog and leaves the user on this form
+instead of navigating away.
+Note: combining a TextField's prefixIcon with prefixText/prefix is
+unreliable in Flutter's InputDecorator (the prefix text silently fails to
+render) — the phone field's icon+"+91" are combined into a single
+composite widget in the prefixIcon slot instead (_fieldDecoration).
+
+Dependencies
+services/activation_repository.dart, services/device_activation_store.dart,
+services/http_activation_repository.dart, theme/app_colors.dart,
+widgets/connection_error_dialog.dart, screens/pending_activation_screen.dart,
+screens/splash_screen.dart
+
+Created For
+Registration/activation gate (first screen ever shown)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: pending_activation_screen.dart
+
+Location: lib/screens/pending_activation_screen.dart
+
+Purpose
+Shown after registration, and on every launch after that until this
+installation is activated (see AppLauncher in main.dart) — also where
+SplashScreen redirects an already-activated device once it detects a
+remote deactivation or a device mismatch. Takes `deactivated` and
+`deviceMismatch` constructor flags (both default false, mutually
+exclusive in practice): either true shows the same red visual variant
+instead of the plain first-time one — red-tinted static icon
+(Icons.block, AppColors.credit, pulse stopped), a red "Action Required"
+info box, and only the "Contact Support" button (no "Back to Home" —
+that would let a revoked customer bypass the gate straight into
+FirmSelectionScreen) — but with different copy depending on which:
+`deviceMismatch` shows "Device Not Authorized" / "This device is no
+longer authorized to use this account." (this `login` row now belongs to
+a different device — see device_id_provider.dart/register.php's
+per-device rows); plain `deactivated` shows "Access Deactivated" / the
+original admin-deactivation copy. On load, calls
+ActivationRepository.checkStatus(registrationId) once either way — if
+not yet active, shows whichever variant `deactivated` selects (animated
+pulsing shield icon, _AnimatedStatusIcon, AnimationController
+repeat(reverse: true) driving a scale+opacity loop, while the check is
+in flight). If the check comes back active with an IP, stops the pulse,
+shows a "Your app is now active" congratulations message, persists
+isActive/sqlServerHost via DeviceActivationStore.setActivated, and after
+a 2-second pause navigates to FirmSelectionScreen using that host for
+every subsequent SQL Server call — same recovery path whether this
+instance started out "pending" or "deactivated".
+
+Dependencies
+services/activation_repository.dart, services/device_activation_store.dart,
+services/http_activation_repository.dart, theme/app_colors.dart,
+screens/firm_selection_screen.dart
+
+Created For
+Registration/activation gate
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: config.php / register.php / check_status.php (MySQL registration API)
+
+Location: api_mysql/
+
+Purpose
+Registration/activation layer, separate from the SQL Server business-data
+API (api_sqlserver/) — a different database entirely (MySQL, not SQL
+Server). config.php: PDO MySQL connection (currently GoDaddy production
+credentials — see config.php itself for the live values; was
+127.0.0.1:3306/root/no-password for local dev), same CORS/JSON header and
+send_error pattern as api_sqlserver/config.php, plus get_json_body() for
+reading a POST body.
+
+register.php: POST {compName, userName, phone, deviceId, platform} —
+each row now represents one specific device's activation, not "one
+customer": uniqueness is (Phone, DeviceId), not Phone alone, so the same
+customer can have several simultaneously-active devices (e.g. their
+phone and their Windows PC), each independently reviewed/approved.
+Identity check first: any existing row for this Phone (regardless of
+device) must have a matching Username (case-insensitive), else HTTP 409
+{"error": "..."} (one phone number can't be shared by two different
+people) — unchanged from before. Given a matching name (or no row for
+this phone at all): (Phone, DeviceId) already on file -> no insert,
+returns that row's real current status ({id, existing:true, isActive,
+ip}) — this exact device reconnecting; no row for this (Phone, DeviceId)
+-> inserts a new one (IsActive always 0, IP left NULL — filled in later
+by the onboarding team; DeviceId/Platform captured for admin_tool
+display), returns {id, existing:false, isActive:false, ip:null} — covers
+both a genuinely new customer AND an additional device for a known
+customer identically, each waiting for its own independent review.
+
+check_status.php: GET ?id=...&deviceId=..., reads IsActive/IP/DeviceId
+for that row; reports isActive true only when BOTH IsActive=1 AND IP is
+set (the onboarding team sets them together once a customer's SQL Server
+is provisioned) — that IP is what becomes the installation's SQL Server
+host (see DeviceActivationStore, api_sqlserver/config.php's
+get_requested_host). If the row's DeviceId doesn't match the deviceId
+sent (this row now belongs to a different device — normally never
+happens, since each row is created bound to one device; a tamper/edge-
+case guard, not the primary enforcement mechanism, which is simply that
+a new device always gets its own fresh row) -> {"isActive": false, "ip":
+null, "deviceMismatch": true} instead of the normal payload. Also the
+endpoint SplashScreen calls on every launch to catch a remote
+deactivation (IsActive flipped back to 0) on an already-active install.
+Verified live against the real local MySQL sanjos_test.login table
+(confirmed original schema: ID int PK auto_increment, CompName
+varchar(100), Username varchar(20), Phone varchar(10), IsActive int(1),
+IP varchar(20), compDb varchar(20) — DeviceId/Platform added for the
+per-device model) — register.php insert, check_status.php reporting both
+the inactive and (after manually setting IsActive=1+IP) active cases,
+all confirmed correct.
+
+Dependencies
+None (config.php); api_mysql/config.php (register.php, check_status.php)
+
+Created For
+Registration/activation gate; dynamic per-installation SQL Server host
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: admin_config.php / admin_list_registrations.php / admin_set_status.php / admin_set_comp_db.php / admin_remove_user.php
+
+Location: api_mysql/ (source); deployed separately to htdocs/admin_tool/
+alongside its own copy of config.php — kept apart from htdocs/api_mysql/
+(the customer app's register.php/check_status.php) so the admin-only
+capability is never reachable under the same folder a customer's app
+might guess/probe.
+
+Purpose
+Internal-only admin API backing admin_tool/ (the "MultiPro Activation
+Manager" — a separate Flutter app for the onboarding team, not the
+customer-facing app). admin_config.php: defines ADMIN_API_KEY (a fixed
+random constant, mirrored in admin_tool/lib/config/admin_api_config.dart)
+and require_admin_key() (hash_equals against the `key` query param,
+403 on mismatch) — there's no login screen in admin_tool itself, so this
+key is the only thing stopping an arbitrary caller from listing every
+customer's details or activating/deactivating one directly via the URL.
+admin_list_registrations.php: GET ?key=..., returns every non-removed
+`login` row (IsRemoved = 0 — see admin_remove_user.php) (id, compName,
+username, phone, isActive, ip, compDb, deviceId, platform) — same
+fetch-everything-and-filter-client-side pattern as companies.php; the
+app splits this into "Pending Activations" (isActive: false) and "All
+Users" locally, no separate endpoint per view. Since each row is now one
+specific device's activation (see register.php), deviceId/platform
+display which physical device each row belongs to — both screens show a
+truncated deviceId + platform tag under the company name. admin_set_status.php:
+POST ?key=..., body {id, isActive, ip?} — updates IsActive; only touches
+IP when the caller includes it (the Pending Activations "Activate"
+action sends both together; the All Users toggle sends isActive alone,
+deliberately leaving IP untouched either direction, matching how the
+customer app already tells "never activated" apart from "revoked" by
+whether an IP was ever assigned). admin_set_comp_db.php: POST ?key=...,
+body {id, compDb} — updates the compDb column alone; shown/editable only
+on the All Users screen (a pencil icon next to the value opens a dialog).
+admin_remove_user.php: POST ?key=..., body {id} — sets IsRemoved = 1
+AND IsActive = 0 together. A soft delete: the row is kept in the
+database as a record, nothing is actually deleted, but
+admin_list_registrations.php excludes IsRemoved=1 rows from every
+future response, so the user disappears from admin_tool permanently.
+Also revoking IsActive means a customer actively using this device gets
+logged out (check_status.php already reports IsActive=0 as deactivated)
+rather than continuing to work while just being hidden from admin_tool.
+Deliberately has no corresponding "restore" endpoint — undoing this
+needs a direct database edit. Triggered from the All Users detail
+dialog's Delete button, gated behind a confirmation dialog
+(_ConfirmRemoveDialog).
+
+Dependencies
+api_mysql/config.php
+
+Created For
+admin_tool/ (internal activation-management tool)
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: admin_tool/ (MultiPro Activation Manager)
+
+Location: admin_tool/ (separate Flutter project, sibling to the main
+MultiProViewer app — own pubspec.yaml/lib/, not part of the customer-
+facing app's build)
+
+Purpose
+Internal tool for the onboarding team: two screens (bottom nav on
+phone-width windows, a persistent dark sidebar on wide/desktop windows —
+LayoutBuilder breakpoint at 900px, see lib/utils/responsive.dart) reached
+from a shared AdminShell (lib/main.dart) that fetches the full
+registration list once and hands it (plus mutation callbacks) to both
+screens, so an action on one is instantly reflected on the other without
+a duplicate fetch.
+- Pending Activations (lib/screens/pending_activations_screen.dart):
+  every registration with isActive: false, search bar, tapping
+  "Activate" opens a dialog prompting for the SQL Server IP, then calls
+  AdminRepository.setStatus(isActive: true, ip: ...).
+- All Users (lib/screens/all_users_screen.dart): every registration,
+  search bar, an All/Active/Inactive SegmentedButton filter, each row has
+  a Switch that calls setStatus(isActive: ...) alone (no ip) to flip
+  status either direction, and a compDb value with a pencil icon that
+  opens a dialog (_EditCompDbDialog) to edit it via
+  AdminRepository.updateCompDb — compDb is deliberately only shown/
+  editable here, not on Pending Activations. Tapping anywhere else on a
+  row (wrapped in Material+InkWell, not just the edit/toggle controls —
+  those still work independently since Switch/IconButton consume their
+  own taps) opens _UserDetailDialog: a read-only, fully-formatted view of
+  every field the compact row can't fit (Contact Person, Phone, SQL
+  Server IP, Database, Platform, and the full untruncated Device ID with
+  a copy-to-clipboard button, since it's a long opaque string not worth
+  retyping) — built because the list row alone is too cramped to read
+  everything at a glance, especially once DeviceId/Platform were added.
+  Organized into "Contact Details"/"Technical Specs" sections (grey-caps
+  _SectionHeader + Divider) with Platform/Device ID as a 2-column card
+  grid (_DetailCard) — laid out to match a reference mockup the user
+  provided, same brand-red/color theme as the rest of admin_tool. Its
+  footer also has a "Delete" button (AdminColors.brandRed) that opens
+  _ConfirmRemoveDialog before calling AdminRepository.removeUser — see
+  admin_remove_user.php; on success both dialogs close and the list
+  refreshes with that row gone for good.
+Built from two Google Stitch mockup screenshots the user provided —
+intentionally scoped to only the fields the `login` table actually has
+(CompName, Username, Phone, IsActive, IP, compDb, DeviceId, Platform);
+mockup elements with no backing data (notifications, "Export CSV", "Add
+New Customer", real pagination, an email column) were deliberately left
+out as future concerns rather than guessed at. Both list screens show a
+truncated deviceId + platform tag under the company name (see
+_truncateDeviceId in each screen file) — each row is now one specific
+device's activation (see MultiProViewer's register.php), not "one
+customer", so the team needs to see which physical device a row belongs
+to; no new endpoints needed since admin_list_registrations.php already
+returns deviceId/platform and the existing per-row Activate/toggle
+actions are already exactly the right granularity.
+lib/config/admin_api_config.dart currently points at the GoDaddy
+production URL (see the file for the live value; a commented dev-mode
+block — localhost or the dev-machine LAN IP depending on platform, port
+8080, XAMPP's Apache — to swap back in for local testing, same reasoning
+as MultiProViewer/lib/config/api_config.dart) and the admin key matching
+admin_config.php's ADMIN_API_KEY — this tool always talks to one fixed
+server, unlike the customer app's per-installation dynamic host.
+
+Dependencies
+http package; api_mysql/admin_list_registrations.php,
+api_mysql/admin_set_status.php, api_mysql/admin_set_comp_db.php
+
+Created For
+Replacing manual SQL (phpMyAdmin) for activating/deactivating customers
+
+Status
+Active
+
+--------------------------------------------------------
+
+File Name: App icon (Android/iOS/web/Windows/macOS)
+
+Location: multipro-logo.png (source, repo root); generated into
+android/app/src/main/res/mipmap-*/ic_launcher.png,
+ios/Runner/Assets.xcassets/AppIcon.appiconset/,
+macos/Runner/Assets.xcassets/AppIcon.appiconset/, web/icons/ +
+web/favicon.png, windows/runner/resources/app_icon.ico
+
+Purpose
+The app's icon across every platform, generated from one source image
+(multipro-logo.png, 535x535) via the flutter_launcher_icons dev
+dependency — config lives in pubspec.yaml under the
+`flutter_launcher_icons:` key. logo.ico (also at the repo root) was
+considered first but its largest embedded resolution is only 48x48 —
+too small to upscale cleanly for icon sizes that need to be much larger
+(iOS App Store: 1024x1024, Android Play Store listing: 512x512) — so
+multipro-logo.png was used instead. remove_alpha_ios flattens
+transparency onto white for the iOS icon, since Apple rejects app icons
+with an alpha channel. Re-run `dart run flutter_launcher_icons` after
+changing the source image or the pubspec.yaml config to regenerate all
+platforms' icons.
+
+Dependencies
+flutter_launcher_icons package (dev-only — not part of the app itself,
+just the generation step)
+
+Created For
+Consistent branded app icon across every build target
+
+Status
+Active
+
+--------------------------------------------------------

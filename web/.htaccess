@@ -1,0 +1,19 @@
+# Forbids caching these files entirely (not just "cache but revalidate
+# first" — no-store means no copy may be stored anywhere at all), so a
+# deploy can't be served stale even if a client skips revalidation.
+# This is what "build for web" alone can't fix — a fresh build only
+# helps once the browser actually re-fetches it.
+#
+# Pragma/Expires are included for older or non-spec-compliant caches
+# that don't honor Cache-Control.
+#
+# Scoped to just the app's entry files + manifest (not fonts/images/
+# canvaskit, which are fine to cache normally since they rarely change
+# and aren't what "did my new code deploy" depends on).
+<IfModule mod_headers.c>
+  <FilesMatch "^(index\.html|flutter_bootstrap\.js|main\.dart\.js|version\.json|manifest\.json)$">
+    Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+    Header set Pragma "no-cache"
+    Header set Expires "0"
+  </FilesMatch>
+</IfModule>

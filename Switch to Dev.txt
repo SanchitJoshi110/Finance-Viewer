@@ -1,0 +1,20 @@
+lib/config/api_config.dart
+	Uncomment (remove //):
+
+		Lines 1-2 (imports)
+		Lines 24-32 (_devMachineLanIp through mysqlApiBaseUrl dev getter)
+
+	Comment out (add //):
+
+		Lines 34-35 (production baseUrl)
+		Lines 37-38 (production mysqlApiBaseUrl)
+
+admin_tool/lib/config/admin_api_config.dart
+	Uncomment (remove //):
+
+		Lines 1-2 (imports)
+		Lines 16-22 (_devMachineLanIp through baseUrl dev getter)
+
+	Comment out (add //):
+
+		Line 28 (production baseUrl)
